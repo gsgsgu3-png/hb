@@ -1,0 +1,153 @@
+#!/bin/bash
+
+# ألوان لتنسيق النتائج
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+BLUE='\033[0;34m'
+CYAN='\033[0;36m'
+NC='\033[0m' # إعادة الألوان إلى الوضع الطبيعي
+
+# إعدادات Telegram
+TELEGRAM_BOT_TOKEN="ضع_توكن_البوت_هنا"
+TELEGRAM_CHAT_ID="ضع_ايدي_المحادثة_هنا"
+
+# دالة لعرض البانر
+show_banner() {
+    clear
+    echo -e "${CYAN}"
+    echo "   ____    _    _   _   _    _   _ _  __ "
+    echo "  / ___|  / \  | \ | | | |  | | | | |/ / "
+    echo " | |  _  / _ \ |  \| | | |  | | | | ' /  "
+    echo " | |_| |/ ___ \| |\  | | |__| |_| | . \  "
+    echo "  \____/_/   \_\_| \_| |_____\___/|_|\_\ "
+    echo -e "${NC}"
+    echo -e "${YELLOW}>>> أداة فحص متاحات جيميل مع إرسال إلى Telegram${NC}"
+    echo -e "${YELLOW}>>> إصدار: 3.0 | نظام: Termux${NC}\n"
+}
+
+# دالة إرسال رسالة Telegram
+send_telegram() {
+    local message="$1"
+    curl -s -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+        -d chat_id="${TELEGRAM_CHAT_ID}" \
+        -d text="${message}" \
+        -d parse_mode="Markdown" > /dev/null
+}
+
+# دالة التحقق من اسم مستخدم واحد
+check_gmail() {
+    local username="$1"
+    # إزالة أي مسافات أو رموز غير مرغوبة
+    username=$(echo "$username" | tr -d '[:space:]' | tr -cd '[:alnum:]._-')
+    
+    # التحقق من صحة اسم المستخدم
+    if [[ ! "$username" =~ ^[a-zA-Z0-9\._\-]+$ ]]; then
+        echo -e "${RED}[✗] غير صالح: ${username}${NC}"
+        return
+    fi
+    
+    local response=$(curl -s -I "https://mail.google.com/mail/gxlu?email=${username}@gmail.com" 2>/dev/null)
+    
+    if [[ $response == *"Set-Cookie: GX="* ]]; then
+        echo -e "${RED}[✗] محجوز: ${username}@gmail.com${NC}"
+    elif [[ $response == *"HTTP/2 404"* ]] || [[ $response == *"HTTP/2 204"* ]]; then
+        echo -e "${GREEN}[✓] متاح: ${username}@gmail.com${NC}"
+        echo "${username}@gmail.com" >> "$output_file"
+        send_telegram "🟢 حساب جيميل متاح: ${username}@gmail.com"
+    else
+        echo -e "${YELLOW}[?] غير معروف: ${username}@gmail.com${NC}"
+    fi
+}
+
+# دالة التحقق من الملف
+check_from_file() {
+    local input_file="$1"
+    output_file="available_emails.txt"
+    local count=0
+    local total=$(grep -vc '^$' "$input_file")
+    local current=0
+    
+    # حذف ملف النتائج القديم إذا وجد
+    rm -f "$output_file"
+    
+    echo -e "\n${BLUE}[*] بدء الفحص... (عدد الأسماء: ${total})${NC}"
+    send_telegram "🚀 بدء فحص ${total} حساب جيميل..."
+    
+    while IFS= read -r username || [[ -n "$username" ]]; do
+        # تجاهل الأسطر الفارغة
+        if [ -z "$username" ]; then continue; fi
+        
+        # تحديث شريط التقدم
+        current=$((current + 1))
+        echo -e "\n${YELLOW}[-] جاري فحص ${current}/${total}: ${username}${NC}"
+        
+        # التحقق من اسم المستخدم
+        check_gmail "$username"
+        
+        # تأخير بين الطلبات لتجنب الحظر
+        sleep $((RANDOM % 4 + 2))
+        
+    done < "$input_file"
+    
+    # إرسال التقرير النهائي
+    local available_count=$(grep -c "@" "$output_file" 2>/dev/null || echo 0)
+    local report="✅ تم الانتهاء من الفحص!
+    • عدد الأسماء المفحوصة: ${total}
+    • الحسابات المتاحة: ${available_count}
+    • تم حفظ النتائج في: ${output_file}"
+    
+    echo -e "\n${GREEN}$report${NC}"
+    send_telegram "$report"
+    
+    # إرسال ملف النتائج إذا كان يحتوي على بيانات
+    if [ -s "$output_file" ]; then
+        send_telegram "📎 مرفق قائمة الحسابات المتاحة:"
+        curl -s -F document=@"$output_file" \
+             -F caption="قائمة الحسابات المتاحة" \
+             "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendDocument?chat_id=${TELEGRAM_CHAT_ID}" > /dev/null
+    fi
+}
+
+# دالة المساعدة
+show_help() {
+    echo -e "\n${YELLOW}طريقة الاستخدام:${NC}"
+    echo "$0 -f <ملف_المستخدمين>"
+    echo -e "\n${YELLOW}مثال:${NC}"
+    echo "$0 -f usernames.txt"
+    echo -e "\n${YELLOW}ملاحظات:${NC}"
+    echo "- يجب تحديث إعدادات Telegram في بداية البرنامج"
+    echo "- الملف يجب أن يحتوي على اسم مستخدم واحد في كل سطر"
+    echo "- النتائج المتاحة تحفظ في available_emails.txt"
+    echo -e "- التأخير بين الطلبات عشوائي (2-6 ثواني)\n"
+}
+
+# ========= البرنامج الرئيسي =========
+show_banner
+
+# التحقق من تثبيت curl
+if ! command -v curl &> /dev/null; then
+    echo -e "${RED}[!] يجب تثبيت curl أولاً:${NC}"
+    echo "pkg install curl -y"
+    exit 1
+fi
+
+# التحقق من إعدادات Telegram
+if [[ -z "$TELEGRAM_BOT_TOKEN" || -z "$TELEGRAM_CHAT_ID" ]]; then
+    echo -e "${RED}[!] يجب تعيين إعدادات Telegram في بداية البرنامج${NC}"
+    exit 1
+fi
+
+# التحقق من المدخلات
+if [ "$1" != "-f" ] || [ $# -ne 2 ]; then
+    show_help
+    exit 1
+fi
+
+if [ ! -f "$2" ]; then
+    echo -e "${RED}[!] الملف غير موجود: $2${NC}"
+    exit 1
+fi
+
+# بدء عملية الفحص
+check_from_file "$2"
